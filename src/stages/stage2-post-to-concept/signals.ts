@@ -17,6 +17,7 @@ export interface PostSignals {
   has_proportion_data: boolean;
   numeric_count: number;
   has_mafia_framing: boolean;
+  has_quote_framing: boolean;
 }
 
 export function computeSignals(postText: string): PostSignals {
@@ -108,6 +109,14 @@ export function computeSignals(postText: string): PostSignals {
     mafiaPatterns.some((p) => p.test(postText)) &&
     (has_list_structure || numeric_count >= 3);
 
+  // Quote/attribution framing: a substantial quoted phrase or an explicit
+  // attribution cue. Such posts are quotes, never data to chart.
+  const quotePatterns = [
+    /[“”"][^“”"]{15,}[“”"]/s,
+    /\b(?:once said|said:|says:|wrote:|quote from|in the words of|as .{2,30} put it)\b/i,
+  ];
+  const has_quote_framing = quotePatterns.some((p) => p.test(postText));
+
   return {
     word_count,
     has_numbers,
@@ -122,5 +131,6 @@ export function computeSignals(postText: string): PostSignals {
     has_proportion_data,
     numeric_count,
     has_mafia_framing,
+    has_quote_framing,
   };
 }

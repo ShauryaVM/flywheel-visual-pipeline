@@ -102,8 +102,17 @@ export function evaluateRules(
     }
   }
 
+  // Charts are only appropriate for posts that carry real, quantitative data.
+  // Quote/attribution posts and short opinion takes with no stats must NEVER be
+  // turned into charts (doing so forces the model to fabricate numbers).
+  const isOpinionTake =
+    !signals.mentions_metric_or_stat &&
+    !signals.has_list_structure &&
+    signals.word_count < 130;
+  const chartsAllowed = !signals.has_quote_framing && !isOpinionTake;
+
   // ChartGalaxy-inspired: inject chart modality candidates for data-heavy posts
-  if (signals.has_comparison_data && signals.has_numbers && signals.numeric_count >= 2) {
+  if (chartsAllowed && signals.has_comparison_data && signals.has_numbers && signals.numeric_count >= 2) {
     candidates.push({
       modality: 'bar_chart',
       confidence: 82,
@@ -111,7 +120,7 @@ export function evaluateRules(
     });
   }
 
-  if (signals.has_trend_data && signals.has_numbers) {
+  if (chartsAllowed && signals.has_trend_data && signals.has_numbers) {
     candidates.push({
       modality: 'line_sparkline',
       confidence: 75,
@@ -119,7 +128,7 @@ export function evaluateRules(
     });
   }
 
-  if (signals.has_proportion_data && signals.has_numbers) {
+  if (chartsAllowed && signals.has_proportion_data && signals.has_numbers) {
     candidates.push({
       modality: 'pie_donut_chart',
       confidence: 72,
@@ -154,8 +163,15 @@ export function evaluateRules(
     });
   }
 
+  // Also strip any chart modalities that came from the decision-rules table
+  // when charts aren't allowed for this post.
+  const CHART_MODALITIES = new Set(['bar_chart', 'line_sparkline', 'pie_donut_chart']);
+  const filtered = chartsAllowed
+    ? candidates
+    : candidates.filter((c) => !CHART_MODALITIES.has(c.modality));
+
   const deduped = new Map<string, CandidateModality>();
-  for (const c of candidates) {
+  for (const c of filtered) {
     const existing = deduped.get(c.modality);
     if (!existing || c.confidence > existing.confidence) {
       deduped.set(c.modality, c);

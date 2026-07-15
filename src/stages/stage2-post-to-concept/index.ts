@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { computeSignals } from './signals.js';
 import { evaluateRules } from './rule-engine.js';
 import { generateConcepts, enumerateVisualizationGoals, type ConceptGeneratorOptions } from './concept-generator.js';
+import { enforceChartProvenance } from './chart-provenance.js';
 import { createStageLogger } from '../../observability/logger.js';
 import type {
   DesignSystemData,
@@ -71,6 +72,13 @@ export async function runStage2(
     feedback,
     forceModality,
   });
+
+  // Reject fabricated charts: if the selected concept is a chart whose values
+  // aren't grounded in the post, fall back to a non-chart modality. Skipped
+  // when a modality is forced (stress tests).
+  if (!forceModality) {
+    enforceChartProvenance(result, postText);
+  }
 
   const selectedConcept = result.concepts[result.selected];
   log.info(
