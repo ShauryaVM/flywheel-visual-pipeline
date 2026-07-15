@@ -3,7 +3,7 @@ import type { ImageBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resource
 import { readFile, access, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { loadConfig } from '../../config.js';
+import { loadConfig, MODELS } from '../../config.js';
 import { normalizeTargetUrl } from '../../utils/target-url.js';
 import { createStageLogger } from '../../observability/logger.js';
 import { traceGeneration } from '../../observability/tracer.js';
@@ -121,7 +121,7 @@ export async function judgeVisualText(
 
   const llmStart = Date.now();
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
+    model: MODELS.creative,
     max_tokens: 2048,
     system: TEXT_JUDGE_SYSTEM_PROMPT,
     messages: [
@@ -138,7 +138,7 @@ export async function judgeVisualText(
     ],
   });
   const llmLatency = Date.now() - llmStart;
-  log.info({ model: 'claude-sonnet-4-6', latencyMs: llmLatency }, 'Text eval LLM call');
+  log.info({ model: MODELS.creative, latencyMs: llmLatency }, 'Text eval LLM call');
 
   const textBlock = response.content.find((b) => b.type === 'text');
   if (!textBlock || textBlock.type !== 'text') {
@@ -234,7 +234,7 @@ async function judgeVisualVision(
 
   const llmStart = Date.now();
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
+    model: MODELS.creative,
     max_tokens: 2048,
     system: VISION_JUDGE_SYSTEM_PROMPT,
     messages: [
@@ -245,7 +245,7 @@ async function judgeVisualVision(
     ],
   });
   const llmLatency = Date.now() - llmStart;
-  log.info({ model: 'claude-sonnet-4-6', latencyMs: llmLatency }, 'Vision eval LLM call');
+  log.info({ model: MODELS.creative, latencyMs: llmLatency }, 'Vision eval LLM call');
 
   const textBlock = response.content.find((b) => b.type === 'text');
   if (!textBlock || textBlock.type !== 'text') {

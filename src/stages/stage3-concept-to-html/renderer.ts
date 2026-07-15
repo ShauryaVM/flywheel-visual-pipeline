@@ -837,8 +837,30 @@ export async function renderConceptToHtml(
     return renderLayoutProtocol(concept.layout_protocol, ds, fontCss);
   }
 
-  const templateId = resolveTemplateId(concept.modality);
-  log.info({ modality: concept.modality, templateId }, 'Rendering concept to HTML');
+  // --- Chart-data guard ---------------------------------------------------
+  // Drop zero/negative/non-numeric values (an empty bar reads as broken). If a
+  // chart modality no longer has enough real data to plot, fall back to a
+  // non-chart modality instead of rendering a degenerate chart.
+  const rawChartData = concept.chart_data ?? [];
+  const cleanChartData = rawChartData.filter(
+    (d) => typeof d.value === 'number' && Number.isFinite(d.value) && d.value > 0,
+  );
+  const wantsChart = ['bar_chart', 'line_sparkline', 'pie_donut_chart'].includes(concept.modality);
+  const MIN_CHART_POINTS = concept.modality === 'line_sparkline' ? 3 : 2;
+
+  let effectiveModality = concept.modality;
+  let isChartModality = wantsChart;
+  if (wantsChart && cleanChartData.length < MIN_CHART_POINTS) {
+    effectiveModality = cleanChartData.length === 1 ? 'stat_callout' : 'headline_subtext_card';
+    isChartModality = false;
+    log.warn(
+      { modality: concept.modality, kept: cleanChartData.length, fallback: effectiveModality },
+      'Insufficient chartable data; falling back to non-chart modality',
+    );
+  }
+
+  const templateId = resolveTemplateId(effectiveModality);
+  log.info({ modality: effectiveModality, templateId }, 'Rendering concept to HTML');
 
   let template: HandlebarsTemplateDelegate;
   try {
@@ -852,19 +874,18 @@ export async function renderConceptToHtml(
   }
 
   // Path 2 & 3: build template data with chart processing and layout_spec
-  const chartData = concept.chart_data ?? [];
-  const isChartModality = ['bar_chart', 'line_sparkline', 'pie_donut_chart'].includes(concept.modality);
+  const chartData = cleanChartData;
 
   let processedChartData: ReturnType<typeof processBarChartData> = [];
   let sparklineData = { path: '', fillPath: '', points: [] as { x: number; y: number }[] };
   let donutData = { segments: [] as ReturnType<typeof processDonutData>['segments'], total: '0' };
 
   if (isChartModality && chartData.length > 0) {
-    if (concept.modality === 'bar_chart') {
+    if (effectiveModality === 'bar_chart') {
       processedChartData = processBarChartData(chartData);
-    } else if (concept.modality === 'line_sparkline') {
+    } else if (effectiveModality === 'line_sparkline') {
       sparklineData = processSparklineData(chartData);
-    } else if (concept.modality === 'pie_donut_chart') {
+    } else if (effectiveModality === 'pie_donut_chart') {
       donutData = processDonutData(chartData, ds);
     }
   }
@@ -879,7 +900,7 @@ export async function renderConceptToHtml(
     sparkline_points: sparklineData.points,
     donut_segments: donutData.segments,
     donut_total: donutData.total,
-    modality: concept.modality,
+    modality: effectiveModality,
     layout_description: concept.layout_description,
     color_usage: concept.color_usage,
     ds,

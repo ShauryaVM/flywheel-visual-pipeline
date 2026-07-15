@@ -34,47 +34,51 @@
       background: linear-gradient(90deg, {{ds.accent}} 0%, transparent 50%);
     }
 
+    /* Editorial pull-quote: text sits directly on the brand canvas (like the
+       homepage), centered and large, rather than boxed in a floating card. */
     .quote-container {
-      background: {{ds.background}};
-      border: 1px solid rgba({{ds.accentRgb}}, 0.5);
-      box-shadow: rgba({{ds.accentRgb}}, 0.25) 0px 4px 20px 0px, rgba(0, 0, 0, 0.06) 0px 1px 4px 0px, rgba(255, 255, 255, 0.5) 0px 1px 1px 0px inset, rgba({{ds.accentRgb}}, 0.15) 0px -1px 1px 0px inset;
-      padding: 56px 72px;
-      max-width: 920px;
-      width: 100%;
+      max-width: 1000px;
+      padding: 0 72px;
       position: relative;
-    }
-
-    .accent-corner {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 3px;
-      height: 60px;
-      background: {{ds.accent}};
+      z-index: 1;
+      text-align: center;
     }
 
     .quote-mark {
-      font-size: 72px;
-      line-height: 0.5;
-      color: {{ds.accent}};
+      font-size: 120px;
+      line-height: 0.3;
+      color: rgba({{ds.accentRgb}}, 0.55);
       font-family: Georgia, 'Times New Roman', serif;
-      margin-bottom: 24px;
+      display: block;
+      margin-bottom: 28px;
+      height: 60px;
     }
 
     .quote-text {
-      font-size: 34px;
+      font-size: 46px;
       font-weight: 600;
-      line-height: 1.25;
-      letter-spacing: -0.025em;
+      line-height: 1.2;
+      letter-spacing: -0.03em;
       color: {{ds.textPrimary}};
-      margin-bottom: 20px;
+      margin-bottom: 28px;
     }
 
     .subtext {
-      font-size: 16px;
-      font-weight: 400;
+      font-size: 17px;
+      font-weight: 500;
       line-height: 1.55;
       color: {{ds.textMuted}};
+      letter-spacing: 0.01em;
+    }
+
+    /* Short accent rule under the attribution to anchor the composition. */
+    .subtext::before {
+      content: "";
+      display: block;
+      width: 40px;
+      height: 2px;
+      background: {{ds.accent}};
+      margin: 0 auto 18px;
     }
 
     .footer {
@@ -129,8 +133,7 @@
     {{{ds.animationHintsSvg}}}
     <div class="warm-bar"></div>
     <div class="quote-container">
-      <div class="accent-corner"></div>
-      <div class="quote-mark">&ldquo;</div>
+      <span class="quote-mark">&ldquo;</span>
       <h1 class="quote-text">{{headline}}</h1>
       {{#if subtext}}
       <p class="subtext">{{subtext}}</p>
