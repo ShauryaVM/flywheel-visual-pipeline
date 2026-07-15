@@ -9,6 +9,17 @@ const ConfigSchema = z.object({
 
 export type Config = z.infer<typeof ConfigSchema>;
 
+/**
+ * Central model tier selection.
+ *  - `creative`: design-critical steps (concept generation) — use the strongest
+ *    available model so the first-pass concept is high quality (fewer/no retries).
+ *  - `fast`: cheap analytical steps (signal/goal extraction, evaluation).
+ */
+export const MODELS = {
+  creative: 'claude-opus-4-6',
+  fast: 'claude-sonnet-4-6',
+} as const;
+
 let cached: Config | null = null;
 
 /**

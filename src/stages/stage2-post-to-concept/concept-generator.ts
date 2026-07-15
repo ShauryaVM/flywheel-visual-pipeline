@@ -1,13 +1,38 @@
 import Anthropic from '@anthropic-ai/sdk';
+import type { ImageBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resources/messages.js';
+import { readFile, access } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ConceptGenerationOutput } from '../../schemas/concept.schema.js';
 import type { VisualConcept } from '../../schemas/concept.schema.js';
 import type { DesignSystemData, SchemaV1 } from '../../types/index.js';
 import type { CandidateModality } from './rule-engine.js';
 import type { PostSignals } from './signals.js';
-import { loadConfig } from '../../config.js';
+import { loadConfig, MODELS } from '../../config.js';
+import { hostnameFromUrl } from '../../utils/target-url.js';
 import { createStageLogger } from '../../observability/logger.js';
 
 const log = createStageLogger('stage2:concept-generator');
+
+const REFERENCE_SCREENSHOTS_DIR = 'data/reference-screenshots';
+
+/**
+ * Load a cached brand homepage screenshot (captured by the evaluator on a prior
+ * run) so the concept model can design *toward* the real brand look, not blind.
+ * Returns null if none is cached yet — the pipeline still works, just without
+ * the visual reference on the very first run for a new URL.
+ */
+async function loadBrandReferenceImage(sourceUrl: string | undefined): Promise<string | null> {
+  if (!sourceUrl) return null;
+  try {
+    const host = hostnameFromUrl(sourceUrl).replace(/[^a-zA-Z0-9.-]/g, '-');
+    const path = join(REFERENCE_SCREENSHOTS_DIR, `${host}.png`);
+    await access(path);
+    const buf = await readFile(path);
+    return buf.toString('base64');
+  } catch {
+    return null;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // LIDA-inspired: enumerate visualization goals before concept generation
@@ -29,7 +54,7 @@ export async function enumerateVisualizationGoals(
 
   const goalStart = Date.now();
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
+    model: MODELS.fast,
     max_tokens: 1024,
     system: `You are an analytical assistant that extracts visualization goals from social media posts. Given a post, identify the 3-4 most impactful data points, narratives, or key messages that could be visually represented. Each goal should be a concise statement of WHAT to show visually. Return only a JSON array of strings.`,
     messages: [{
@@ -97,16 +122,28 @@ export async function generateConcepts(
   const systemPrompt = buildSystemPrompt(designSystem, schema, candidates, options?.forceModality);
   const userPrompt = buildUserPrompt(postText, options?.visualizationGoals, options?.feedback);
 
+  // Give the model the actual brand homepage as a visual reference so it designs
+  // toward the real look-and-feel (lifts brand-alignment on the first pass).
+  const brandImageB64 = await loadBrandReferenceImage(designSystem.metadata?.source_url);
+  const userContent: (TextBlockParam | ImageBlockParam)[] = [];
+  if (brandImageB64) {
+    userContent.push(
+      { type: 'text', text: 'BRAND REFERENCE — the target company homepage. Match its palette, typographic feel, restraint, and overall aesthetic:' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: brandImageB64 } },
+    );
+  }
+  userContent.push({ type: 'text', text: userPrompt });
+
   const llmStart = Date.now();
   const response = await client.messages.create({
-    model: 'claude-sonnet-4-6',
+    model: MODELS.creative,
     max_tokens: 4096,
     system: systemPrompt,
-    messages: [{ role: 'user', content: userPrompt }],
+    messages: [{ role: 'user', content: userContent }],
   });
   const llmLatency = Date.now() - llmStart;
 
-  log.info({ model: 'claude-sonnet-4-6', latencyMs: llmLatency }, 'LLM call');
+  log.info({ model: MODELS.creative, hasBrandReference: !!brandImageB64, latencyMs: llmLatency }, 'LLM call');
 
   const textBlock = response.content.find((b) => b.type === 'text');
   if (!textBlock || textBlock.type !== 'text') {
@@ -333,6 +370,25 @@ For highly custom layouts that don't fit standard templates, include "layout_pro
   Element types: headline, subtext, stat, chart, accent, logo, watermark, decorative
 
 When layout_protocol is present, the renderer uses absolute CSS positioning instead of templates.
+
+## Evaluation Rubric (your output is scored on these — design to win them)
+
+The rendered visual will be graded 1-10 on each axis. Maximize all of them:
+- **layout / clear hierarchy:** one dominant focal element, deliberate whitespace, nothing cramped or floating. Exactly one thing the eye lands on first.
+- **legibility:** short lines, strong contrast, no text competing with decoration.
+- **polish / not-generic:** feels bespoke to THIS brand, not a stock template. Specific, confident, restrained.
+- **colorMatch:** use only the design-system palette above; echo the brand reference image's warmth and restraint.
+- **typographyMatch:** headline in the brand display face, stats/labels in the mono face; sentence case; tight leading.
+- **aestheticMatch:** the card should look like it could sit on the brand's own homepage (shown above).
+
+## Self-check before you emit (all must be true)
+
+- Headline <= 10 words, sentence case, ends with a period, contains NO em dash or "--".
+- Exactly one focal element; supporting elements are clearly secondary.
+- data_points are real facts from the post, formatted per the modality rules above.
+- Every color you reference exists in the design-system palette.
+- The concept would look at home next to the brand reference image.
+If any check fails, revise before returning.
 
 ## Output Format
 

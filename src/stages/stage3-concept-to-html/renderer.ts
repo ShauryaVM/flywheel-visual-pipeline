@@ -8,6 +8,7 @@ import { MODALITY_TEMPLATE_MAP } from '../../schemas/concept.schema.js';
 import { createStageLogger } from '../../observability/logger.js';
 import type { DesignSystemData, DesignPortfolio, BrandAssets } from '../../types/index.js';
 import { buildInfographicDesignTokens } from '../../utils/infographic-tokens.js';
+import { applyPreflightFixes } from './preflight.js';
 
 const log = createStageLogger('stage3:renderer');
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -112,6 +113,108 @@ function mixColors(hex1: string, hex2: string, weight: number): string {
 function toRgbString(hex: string): string {
   const { r, g, b } = hexToRgb(hex);
   return `${r}, ${g}, ${b}`;
+}
+
+/**
+ * Normalize a font-family stack so it can never fall through to a serif.
+ * Drops the bare `monospace`/`serif` generics (headless Chromium renders these
+ * as a serif when no real face is installed) and guarantees the embedded Inter
+ * plus a `sans-serif` generic terminate the stack.
+ */
+function ensureFallback(stack: string, safeTail: string): string {
+  const parts = stack
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((p) => !/^(monospace|serif)$/i.test(p));
+  for (const t of safeTail.split(',').map((s) => s.trim())) {
+    if (!parts.some((p) => p.toLowerCase() === t.toLowerCase())) parts.push(t);
+  }
+  return parts.join(', ');
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic brand motif — a seeded radial starburst of monospace-style
+// dots that matches the Flywheel homepage treatment. Replaces the old random
+// "bubble field" that scattered circles across the canvas (often on top of
+// text). This motif is:
+//   - deterministic (seeded PRNG, no Math.random) so it's stable + testable
+//   - rendered as a CSS background-image layer, so it is ALWAYS behind content
+//   - faded to zero density inside a central safe-zone so it never fights text
+// ---------------------------------------------------------------------------
+
+/** Small, fast seeded PRNG (mulberry32). Deterministic given a seed. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Stable 32-bit hash of a string, used to derive a per-brand motif seed. */
+function hashSeed(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Build a deterministic radial-starburst motif as an SVG string.
+ * Dots radiate from the canvas center along evenly spaced rays; density and
+ * opacity ramp up with radius so the center stays clear (content safe-zone)
+ * and the edges/corners carry the texture — matching the brand homepage.
+ */
+function buildBrandMotifSvg(
+  primaryColor: string,
+  accentColor: string,
+  seedStr: string,
+): string {
+  const rand = mulberry32(hashSeed(seedStr) || 1);
+  const cx = 600;
+  const cy = 315;
+  const safeRadius = 190; // clear zone around center — protects headline/content
+  const maxRadius = 720; // just past the corners (~671px)
+  const rays = 44;
+  const dots: string[] = [];
+
+  for (let ray = 0; ray < rays; ray++) {
+    // even angular spacing with a small seeded wobble so rays feel organic
+    const angle = (ray / rays) * Math.PI * 2 + (rand() - 0.5) * 0.06;
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    // step outward; more dots near the edge than the center
+    for (let r = safeRadius; r < maxRadius; r += 12 + rand() * 10) {
+      // radial falloff: 0 at the safe edge, ~1 mid-field, easing off at the rim
+      const t = (r - safeRadius) / (maxRadius - safeRadius);
+      const ramp = Math.min(1, t * 1.8) * (1 - 0.35 * Math.max(0, t - 0.7) / 0.3);
+      if (rand() > ramp * 0.9 + 0.08) continue; // sparser near center
+      const jitter = (rand() - 0.5) * 10;
+      const px = cx + dirX * r + dirY * jitter;
+      const py = cy + dirY * r - dirX * jitter;
+      if (px < 6 || px > 1194 || py < 6 || py > 624) continue;
+      const dotR = (0.7 + rand() * 1.5).toFixed(2);
+      const isAccent = rand() < 0.12;
+      const color = isAccent ? accentColor : primaryColor;
+      const opacity = (0.05 + ramp * 0.14).toFixed(3);
+      dots.push(
+        `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${dotR}" fill="${color}" opacity="${opacity}"/>`,
+      );
+    }
+  }
+
+  return `<svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">${dots.join('')}</svg>`;
+}
+
+/** Encode an SVG string as a CSS-ready data URI for use as a background-image. */
+function svgToDataUri(svg: string): string {
+  return `url("data:image/svg+xml,${encodeURIComponent(svg).replace(/%20/g, ' ')}")`;
 }
 
 // ---------------------------------------------------------------------------
@@ -366,8 +469,12 @@ function buildDesignTokens(ds: DesignSystemData) {
   const portfolio = ds.design_portfolio as DesignPortfolio | undefined;
 
   const animationsCss = buildAnimationsCss(brandAssets);
-  const rawAnimationHintsSvg = buildAnimationHintsSvg(brandAssets, primary, accent, bg);
-  const animationHintsSvg = sanitizeSvg(rawAnimationHintsSvg, { maxStroke: 2, maxOpacity: 0.25, areaThreshold: 0.10 });
+  // Deterministic brand motif rendered as a background layer (always behind
+  // content, faded clear of the center). Replaces the old random bubble field
+  // that was injected as a z-index:1 overlay and collided with text.
+  const motifSvg = buildBrandMotifSvg(primary, accent, brandName || ds.metadata.source_url || 'brand');
+  const motifLayer = svgToDataUri(motifSvg);
+  const animationHintsSvg = '';
 
   return {
     primary,
@@ -394,10 +501,19 @@ function buildDesignTokens(ds: DesignSystemData) {
     textFaint: mixColors(text, bg, 0.40),
     textDisabled: mixColors(text, bg, 0.30),
 
-    fontFamily: ds.css_variables?.['--default-font-family'] ??
-      "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-    monoFamily: ds.css_variables?.['--default-mono-font-family'] ??
-      "'DM Mono', Monaco, Consolas, monospace",
+    fontFamily: ensureFallback(
+      ds.css_variables?.['--default-font-family'] ??
+        "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      "'Inter', -apple-system, sans-serif",
+    ),
+    // Guarantee the mono stack ends in an EMBEDDED sans (Inter), not the generic
+    // `monospace` — which resolves to a serif in headless Chromium when the
+    // brand mono font fails to load, producing serif numerals in stat cards.
+    monoFamily: ensureFallback(
+      ds.css_variables?.['--default-mono-font-family'] ??
+        "'DM Mono', ui-monospace, monospace",
+      "'DM Mono', 'Inter', ui-monospace, sans-serif",
+    ),
     radiusNone: ds.borders.radius.none,
     radiusSm: ds.borders.radius.sm,
     radiusMd: ds.borders.radius.md,
@@ -410,7 +526,8 @@ function buildDesignTokens(ds: DesignSystemData) {
     animationsCss,
     animationHintsSvg,
 
-    backgroundStyle: resolveBackgroundStyle(portfolio, brandAssets, bg),
+    backgroundStyle: `${motifLayer} center center / 1200px 630px no-repeat, ${resolveBackgroundStyle(portfolio, brandAssets, bg)}`,
+    motifLayer,
     heroTreatment: portfolio?.hero_treatment || `background: ${surface}`,
     cardStyle: portfolio?.card_style || `background: ${mixColors(bg, '#ffffff', 0.3)}; border: 1px solid rgba(${toRgbString(text)}, 0.08); border-radius: 12px`,
     accentTreatment: portfolio?.accent_treatment || `border-left: 3px solid ${accent}; padding-left: 12px`,
@@ -437,120 +554,6 @@ function buildAnimationsCss(brandAssets: BrandAssets | undefined): string {
 
   log.info({ count: keyframeBlocks.length }, 'Injecting CSS animations into HTML');
   return `\n    /* Brand animations extracted from DOM */\n    ${keyframeBlocks.join('\n    ')}`;
-}
-
-/**
- * Build a static SVG layer that visually represents CSS animation effects.
- * Since PNGs are static screenshots, animations (float, pulse, lineReveal, etc.)
- * are invisible. This generates ghost/trail/multi-state elements that suggest motion.
- */
-function buildAnimationHintsSvg(
-  brandAssets: BrandAssets | undefined,
-  primaryColor: string,
-  accentColor: string,
-  bgColor: string,
-): string {
-  if (!brandAssets?.animations || brandAssets.animations.length === 0) return '';
-
-  const elements: string[] = [];
-  const defs: string[] = [];
-  let defIdCounter = 0;
-
-  const primaryRgb = hexToRgb(primaryColor);
-  const accentRgb = hexToRgb(accentColor);
-
-  for (const anim of brandAssets.animations) {
-    const name = anim.name.toLowerCase();
-    const keyframes = (anim.keyframes || '').toLowerCase();
-
-    if (isFloatAnimation(name, keyframes)) {
-      const filterId = `motionBlur${defIdCounter++}`;
-      defs.push(`<filter id="${filterId}"><feGaussianBlur in="SourceGraphic" stdDeviation="0 3"/></filter>`);
-      for (let i = 0; i < 5; i++) {
-        const cx = 100 + Math.round(Math.random() * 1000);
-        const baseY = 80 + Math.round(Math.random() * 470);
-        const r = 3 + Math.round(Math.random() * 8);
-        for (let ghost = 0; ghost < 3; ghost++) {
-          const yOffset = (ghost - 1) * (8 + Math.round(Math.random() * 12));
-          const opacity = ghost === 1 ? 0.12 : 0.04 + Math.random() * 0.04;
-          const color = ghost === 1 ? primaryColor : accentColor;
-          elements.push(
-            `<circle cx="${cx}" cy="${baseY + yOffset}" r="${r}" fill="${color}" opacity="${opacity.toFixed(2)}"/>`,
-          );
-        }
-      }
-    }
-
-    if (isPulseAnimation(name, keyframes)) {
-      for (let i = 0; i < 4; i++) {
-        const cx = 150 + Math.round(Math.random() * 900);
-        const cy = 100 + Math.round(Math.random() * 430);
-        const baseR = 4 + Math.round(Math.random() * 6);
-        elements.push(
-          `<circle cx="${cx}" cy="${cy}" r="${baseR}" fill="${primaryColor}" opacity="0.15"/>`,
-        );
-        elements.push(
-          `<circle cx="${cx}" cy="${cy}" r="${Math.round(baseR * 1.6)}" fill="none" stroke="${primaryColor}" stroke-width="1" opacity="0.08"/>`,
-        );
-        elements.push(
-          `<circle cx="${cx}" cy="${cy}" r="${Math.round(baseR * 2.4)}" fill="none" stroke="${accentColor}" stroke-width="0.5" opacity="0.04"/>`,
-        );
-      }
-    }
-
-    if (isRevealAnimation(name, keyframes)) {
-      for (let i = 0; i < 6; i++) {
-        const x1 = 60 + Math.round(Math.random() * 400);
-        const y = 50 + Math.round(Math.random() * 530);
-        const length = 80 + Math.round(Math.random() * 200);
-        const opacity = 0.06 + Math.random() * 0.08;
-        elements.push(
-          `<line x1="${x1}" y1="${y}" x2="${x1 + length}" y2="${y}" stroke="${primaryColor}" stroke-width="${(0.8 + Math.random()).toFixed(1)}" opacity="${opacity.toFixed(2)}"/>`,
-        );
-      }
-    }
-
-    if (isRotateAnimation(name, keyframes)) {
-      for (let i = 0; i < 3; i++) {
-        const cx = 200 + Math.round(Math.random() * 800);
-        const cy = 150 + Math.round(Math.random() * 330);
-        const r = 15 + Math.round(Math.random() * 25);
-        for (let arc = 0; arc < 3; arc++) {
-          const rotation = arc * 30;
-          const opacity = 0.04 + arc * 0.02;
-          elements.push(
-            `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${accentColor}" stroke-width="0.8" stroke-dasharray="12 ${Math.round(r * 4)}" opacity="${opacity.toFixed(2)}" transform="rotate(${rotation} ${cx} ${cy})"/>`,
-          );
-        }
-      }
-    }
-  }
-
-  if (elements.length === 0) return '';
-
-  log.info({ hintElements: elements.length }, 'Generated static animation hints SVG');
-  const defsBlock = defs.length > 0 ? `<defs>${defs.join('')}</defs>` : '';
-  return `<svg width="1200" height="630" xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:0;left:0;pointer-events:none;z-index:1;">${defsBlock}${elements.join('')}</svg>`;
-}
-
-function isFloatAnimation(name: string, keyframes: string): boolean {
-  return name.includes('float') || name.includes('hover') || name.includes('bob') ||
-    (keyframes.includes('translatey') && !keyframes.includes('translatex'));
-}
-
-function isPulseAnimation(name: string, keyframes: string): boolean {
-  return name.includes('pulse') || name.includes('throb') || name.includes('ping') ||
-    (keyframes.includes('scale') && keyframes.includes('opacity'));
-}
-
-function isRevealAnimation(name: string, keyframes: string): boolean {
-  return name.includes('reveal') || name.includes('draw') || name.includes('wipe') ||
-    name.includes('linegrow') || (keyframes.includes('width') && keyframes.includes('0'));
-}
-
-function isRotateAnimation(name: string, keyframes: string): boolean {
-  return name.includes('rotate') || name.includes('spin') || name.includes('orbit') ||
-    keyframes.includes('rotate(');
 }
 
 function resolveBackgroundStyle(
@@ -586,7 +589,11 @@ function buildChartColors(ds: ReturnType<typeof buildDesignTokens>): string[] {
 
 function processBarChartData(chartData: ChartDataItem[]) {
   const maxVal = Math.max(...chartData.map((d) => d.value), 1);
-  return chartData.map((d) => ({
+  // Sort descending so the chart reads top-to-bottom by magnitude and the
+  // bold "max" bar (percent === 100) lands first — a cleaner comparison chart.
+  return [...chartData]
+    .sort((a, b) => b.value - a.value)
+    .map((d) => ({
     label: d.label,
     value: d.value,
     percent: Math.round((d.value / maxVal) * 100),
@@ -888,5 +895,6 @@ export async function renderConceptToHtml(
     }
   }
 
-  return injectFontsIntoHtml(rawHtml, fontCss);
+  const withFonts = injectFontsIntoHtml(rawHtml, fontCss);
+  return applyPreflightFixes(withFonts).html;
 }

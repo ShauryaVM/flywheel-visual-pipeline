@@ -105,35 +105,30 @@
 
     .bar-fill {
       height: 100%;
-      background: {{ds.primary}};
+      background: {{ds.textFaint}};
       transition: width 0.3s ease;
       position: relative;
+      border-radius: 2px;
     }
 
-    .bar-fill.accent {
-      background: {{ds.accent}};
+    /* The largest bar carries full weight; the rest are muted for hierarchy.
+       Consistent treatment across all bars — no arbitrary per-index color. */
+    .bar-fill.max {
+      background: {{ds.primary}};
     }
 
+    /* Values always sit OUTSIDE the bar, right-aligned and in one color, so
+       they never depend on bar-fill contrast and read consistently. */
     .bar-value {
       position: absolute;
-      right: 8px;
+      left: calc(100% + 12px);
       top: 50%;
       transform: translateY(-50%);
       font-family: {{{ds.monoFamily}}};
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 600;
-      color: {{ds.background}};
-    }
-
-    .bar-fill.accent .bar-value {
       color: {{ds.textPrimary}};
-    }
-
-    .bar-value.outside {
-      right: auto;
-      left: calc(100% + 10px);
-      color: {{ds.textSecondary}};
-      font-weight: 600;
+      white-space: nowrap;
     }
 
     .footer {
@@ -188,14 +183,9 @@
       <div class="bar-row">
         <span class="bar-label">{{this.label}}</span>
         <div class="bar-track">
-          <div class="bar-fill{{#if (eq @index 0)}} accent{{/if}}" style="width: {{this.percent}}%;">
-            {{#if (gt this.percent 25)}}
+          <div class="bar-fill{{#if (eq this.percent 100)}} max{{/if}}" style="width: {{this.percent}}%;">
             <span class="bar-value">{{this.displayValue}}</span>
-            {{/if}}
           </div>
-          {{#unless (gt this.percent 25)}}
-          <span class="bar-value outside" style="left: calc({{this.percent}}% + 10px);">{{this.displayValue}}</span>
-          {{/unless}}
         </div>
       </div>
       {{/each}}
